@@ -1,13 +1,13 @@
 [package]
 name = "plumesplat"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Advanced terrain splatting for Bevy with support for 256+ materials using texture arrays"
 repository = "https://github.com/drewridley/plumesplat"
 keywords = ["bevy", "gamedev", "terrain", "splatting", "graphics"]
 categories = ["game-development", "graphics", "rendering"]
-exclude = ["assets/", "screenshot.png", "examples/"]
+exclude = ["assets/", "screenshot.png"]
 
 [features]
 default = []

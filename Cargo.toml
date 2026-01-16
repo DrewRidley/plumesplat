@@ -21,7 +21,6 @@ bevy = { version = "0.18", default-features = false, features = [
     "bevy_core_pipeline",
     "png",
 ] }
-image = { version = "0.25", optional = true }
 
 [dev-dependencies]
 bevy = { version = "0.18", features = ["bevy_winit", "x11"] }
@@ -29,8 +28,3 @@ bevy = { version = "0.18", features = ["bevy_winit", "x11"] }
 [[example]]
 name = "basic"
 path = "examples/basic.rs"
-
-[[bin]]
-name = "combine_textures"
-path = "tools/combine_textures.rs"
-required-features = ["image"]

@@ -7,6 +7,7 @@ description = "Advanced terrain splatting for Bevy with support for 256+ materia
 repository = "https://github.com/drewridley/plumesplat"
 keywords = ["bevy", "gamedev", "terrain", "splatting", "graphics"]
 categories = ["game-development", "graphics", "rendering"]
+exclude = ["assets/", "screenshot.png", "examples/"]
 
 [features]
 default = []

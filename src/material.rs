@@ -12,32 +12,65 @@
 //! while retaining full PBR lighting support. This is accomplished using Bevy's
 //! [`ExtendedMaterial`] system.
 //!
-//! # Example
+//! # Recommended: Use the Builder API
+//!
+//! The [`SplatMaterialBuilder`](crate::SplatMaterialBuilder) is the easiest way to create
+//! materials. It automatically handles texture array creation and sampler configuration:
 //!
 //! ```rust,no_run
 //! use bevy::prelude::*;
 //! use plumesplat::prelude::*;
 //!
-//! fn create_terrain_material(
-//!     asset_server: &Res<AssetServer>,
-//! ) -> PlumeSplatMaterial {
-//!     let albedo = asset_server.load("textures/terrain_albedo.png");
-//!     let normals = asset_server.load("textures/terrain_normal.png");
-//!     let pbr = asset_server.load("textures/terrain_pbr.png");
+//! fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
+//!     let grass = MaterialLayer::new(asset_server.load("grass.png"));
+//!     let dirt = MaterialLayer::new(asset_server.load("dirt.png"));
+//!     
+//!     let pending = SplatMaterialBuilder::new()
+//!         .add_layer(grass)
+//!         .add_layer(dirt)
+//!         .build();
+//!     
+//!     // Spawn entity - material auto-creates when textures load
+//!     commands.spawn((Mesh3d::default(), pending));
+//! }
+//! ```
+//!
+//! # Manual Material Creation
+//!
+//! For advanced use cases, you can create `PlumeSplatMaterial` directly.
+//! When doing so, textures **must** be loaded with the correct sampler settings
+//! for triplanar mapping to work:
+//!
+//! - **Address mode**: `Repeat` (not the default `ClampToEdge`)
+//! - **Filtering**: `Linear` with mipmapping
+//! - **Anisotropy**: 16x recommended for quality at grazing angles
+//!
+//! ```rust,no_run
+//! use bevy::prelude::*;
+//! use bevy::image::{
+//!     ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+//!     ImageAddressMode, ImageFilterMode,
+//! };
+//! use plumesplat::prelude::*;
+//!
+//! fn create_material(asset_server: &AssetServer) -> PlumeSplatMaterial {
+//!     let albedo = asset_server.load_with_settings(
+//!         "textures/terrain_array.ktx2",
+//!         |s: &mut ImageLoaderSettings| {
+//!             s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+//!                 address_mode_u: ImageAddressMode::Repeat,
+//!                 address_mode_v: ImageAddressMode::Repeat,
+//!                 mag_filter: ImageFilterMode::Linear,
+//!                 min_filter: ImageFilterMode::Linear,
+//!                 mipmap_filter: ImageFilterMode::Linear,
+//!                 ..default()
+//!             });
+//!         }
+//!     );
 //!
 //!     PlumeSplatMaterial {
-//!         base: StandardMaterial {
-//!             perceptual_roughness: 0.8,
-//!             metallic: 0.0,
-//!             ..default()
-//!         },
-//!         extension: PlumeSplatExtension::new(albedo)
-//!             .with_normal_array(normals)
-//!             .with_pbr_array(pbr)
-//!             .with_uv_scale(2.0)
-//!             .with_triplanar_sharpness(4.0)
-//!             .with_blend_offset(0.1)
-//!             .with_blend_exponent(2.0),
+//!         base: StandardMaterial::default(),
+//!         extension: PlumeSplatExtension::new(albedo),
 //!     }
 //! }
 //! ```
@@ -90,6 +123,20 @@ pub type PlumeSplatMaterial = ExtendedMaterial<StandardMaterial, PlumeSplatExten
 /// - **Triplanar mapping**: UV-less texturing for arbitrary geometry
 /// - **Stochastic tiling**: Eliminates visible texture repetition
 ///
+/// # Important: Sampler Configuration
+///
+/// **Textures must be loaded with `Repeat` address mode for triplanar mapping to work.**
+/// The default Bevy sampler uses `ClampToEdge`, which will cause rendering artifacts.
+///
+/// Required sampler settings:
+/// - `address_mode_u/v`: `Repeat` (not the default `ClampToEdge`)
+/// - `mag_filter/min_filter`: `Linear`
+/// - `mipmap_filter`: `Linear`
+///
+/// **The [`SplatMaterialBuilder`](crate::SplatMaterialBuilder) handles this automatically
+/// and is the recommended way to create materials.** See the module-level docs for
+/// manual creation examples if needed.
+///
 /// # Texture Array Format
 ///
 /// All texture arrays should be provided as vertically stacked 2D images that get
@@ -109,23 +156,6 @@ pub type PlumeSplatMaterial = ExtendedMaterial<StandardMaterial, PlumeSplatExten
 /// - [`ATTRIBUTE_MATERIAL_WEIGHTS`](crate::ATTRIBUTE_MATERIAL_WEIGHTS): 4 blend weights packed into u32
 ///
 /// See [`MaterialVertex`](crate::MaterialVertex) for helpers to create these.
-///
-/// # Example
-///
-/// ```rust,no_run
-/// use bevy::prelude::*;
-/// use plumesplat::prelude::*;
-///
-/// fn create_extension(asset_server: &Res<AssetServer>) -> PlumeSplatExtension {
-///     let albedo = asset_server.load("terrain_albedo.png");
-///
-///     PlumeSplatExtension::new(albedo)
-///         .with_uv_scale(2.0)           // Texture tiling
-///         .with_triplanar_sharpness(4.0) // Edge sharpness
-///         .with_blend_offset(0.1)        // Sharper transitions
-///         .with_blend_exponent(2.0)      // Even sharper
-/// }
-/// ```
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone, Default)]
 pub struct PlumeSplatExtension {
     /// Albedo (base color) texture array.
@@ -261,21 +291,17 @@ impl Default for PlumeSplatSettings {
 impl PlumeSplatExtension {
     /// Creates a new PlumeSplat extension with the given albedo texture array.
     ///
+    /// # Important: Sampler Configuration
+    ///
+    /// The texture **must** be loaded with `Repeat` address mode for triplanar mapping
+    /// to work correctly. See the struct-level documentation for required settings.
+    ///
+    /// **Prefer using [`SplatMaterialBuilder`](crate::SplatMaterialBuilder)** which handles
+    /// sampler configuration automatically.
+    ///
     /// # Arguments
     ///
-    /// * `albedo_array` - Handle to the albedo texture array (vertically stacked layers)
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// use bevy::prelude::*;
-    /// use plumesplat::PlumeSplatExtension;
-    ///
-    /// fn setup(asset_server: Res<AssetServer>) {
-    ///     let albedo = asset_server.load("terrain_albedo.png");
-    ///     let extension = PlumeSplatExtension::new(albedo);
-    /// }
-    /// ```
+    /// * `albedo_array` - Handle to the albedo texture array
     pub fn new(albedo_array: Handle<Image>) -> Self {
         Self {
             albedo_array,
@@ -332,30 +358,19 @@ impl PlumeSplatExtension {
 
     /// Sets the normal map texture array.
     ///
+    /// **Note:** This texture must also use `Repeat` address mode (see struct docs).
+    ///
     /// # Arguments
     ///
     /// * `normal_array` - Handle to normal map texture array
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// use bevy::prelude::*;
-    /// use plumesplat::PlumeSplatExtension;
-    ///
-    /// fn setup(asset_server: Res<AssetServer>) {
-    ///     let albedo = asset_server.load("terrain_albedo.png");
-    ///     let normals = asset_server.load("terrain_normal.png");
-    ///
-    ///     let ext = PlumeSplatExtension::new(albedo)
-    ///         .with_normal_array(normals);
-    /// }
-    /// ```
     pub fn with_normal_array(mut self, normal_array: Handle<Image>) -> Self {
         self.normal_array = Some(normal_array);
         self
     }
 
     /// Sets the packed PBR texture array.
+    ///
+    /// **Note:** This texture must also use `Repeat` address mode (see struct docs).
     ///
     /// The PBR texture should have channels packed as:
     /// - R: Metallic (0-1)

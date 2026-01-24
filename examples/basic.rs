@@ -23,7 +23,6 @@ fn main() {
 struct ScreenshotTimer {
     timer: Timer,
     taken: bool,
-    frames_after_screenshot: u32,
 }
 
 impl Default for ScreenshotTimer {
@@ -31,12 +30,11 @@ impl Default for ScreenshotTimer {
         Self {
             timer: Timer::from_seconds(3.0, TimerMode::Once),
             taken: false,
-            frames_after_screenshot: 0,
         }
     }
 }
 
-/// Automatically take a screenshot after a delay and exit
+/// Automatically take a screenshot after a delay
 fn auto_screenshot(
     mut commands: Commands,
     time: Res<Time>,
@@ -57,17 +55,7 @@ fn auto_screenshot(
         info!("Taking screenshot: {}", path);
         commands
             .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path.to_string()));
-    }
-
-    // Count frames after screenshot and exit after enough time for save
-    if timer.taken {
-        timer.frames_after_screenshot += 1;
-        // Wait ~30 frames (~0.5s at 60fps) to ensure screenshot is saved
-        if timer.frames_after_screenshot > 30 {
-            info!("Screenshot saved, exiting...");
-            std::process::exit(0);
-        }
+            .observe(save_to_disk(path));
     }
 }
 
@@ -118,29 +106,28 @@ fn setup(
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
 
-    // Spawn directional light (sun)
+    // Directional light (sun) - positioned similar to original lighting
+    // Original shader used light direction (0.4, 0.8, 0.4) normalized
     commands.spawn((
         DirectionalLight {
             illuminance: 15000.0,
             shadows_enabled: true,
             ..default()
         },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.6, 0.4, 0.0)),
+        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.7, 0.8, 0.0)),
     ));
 
-    // Ambient light (spawned as entity in Bevy 0.18+)
-    commands.spawn(AmbientLight {
-        color: Color::WHITE,
-        brightness: 200.0,
-        ..default()
-    });
-
-    // Spawn camera with 4x MSAA for smoother rendering
+    // Camera with orbiting controller and ambient light
     commands.spawn((
         Camera3d::default(),
-        Transform::from_xyz(15.0, 10.0, 15.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(12.0, 8.0, 12.0).looking_at(Vec3::ZERO, Vec3::Y),
         CameraController { angle: 0.0 },
         Msaa::Sample4,
+        AmbientLight {
+            color: Color::WHITE,
+            brightness: 300.0,
+            ..default()
+        },
     ));
 
     info!("PlumeSplat basic example running!");
@@ -156,9 +143,9 @@ struct CameraController {
 
 fn rotate_camera(time: Res<Time>, mut query: Query<(&mut Transform, &mut CameraController)>) {
     for (mut transform, mut controller) in query.iter_mut() {
-        controller.angle += time.delta_secs() * 0.2;
-        let radius = 20.0;
-        let height = 12.0;
+        controller.angle += time.delta_secs() * 0.15;
+        let radius = 18.0;
+        let height = 10.0;
         transform.translation = Vec3::new(
             controller.angle.cos() * radius,
             height,

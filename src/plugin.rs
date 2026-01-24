@@ -102,6 +102,27 @@ impl Plugin for PlumeSplatPlugin {
     }
 }
 
+/// Returns the sampler descriptor used internally for PlumeSplat texture arrays.
+///
+/// Configuration:
+/// - Repeat addressing for seamless tiling
+/// - Linear filtering for smooth blending
+/// - Mipmapping for quality at distance
+/// - 16x anisotropic filtering
+#[must_use]
+pub(crate) fn recommended_sampler() -> ImageSamplerDescriptor {
+    ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..Default::default()
+    }
+}
+
 /// System that processes [`PendingSplatMaterial`] components.
 ///
 /// When all textures for a pending material are loaded, this system:
@@ -253,16 +274,7 @@ fn create_texture_array<'a>(
                 | bevy::render::render_resource::TextureUsages::COPY_DST,
             view_formats: &[],
         },
-        sampler: ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            address_mode_w: ImageAddressMode::ClampToEdge,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            mipmap_filter: ImageFilterMode::Linear,
-            anisotropy_clamp: 16,
-            ..Default::default()
-        }),
+        sampler: ImageSampler::Descriptor(recommended_sampler()),
         texture_view_descriptor: None,
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         data_order: TextureDataOrder::LayerMajor,
@@ -323,16 +335,7 @@ fn create_texture_array_with_default<'a>(
                 | bevy::render::render_resource::TextureUsages::COPY_DST,
             view_formats: &[],
         },
-        sampler: ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            address_mode_w: ImageAddressMode::ClampToEdge,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            mipmap_filter: ImageFilterMode::Linear,
-            anisotropy_clamp: 16,
-            ..Default::default()
-        }),
+        sampler: ImageSampler::Descriptor(recommended_sampler()),
         texture_view_descriptor: None,
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         data_order: TextureDataOrder::LayerMajor,

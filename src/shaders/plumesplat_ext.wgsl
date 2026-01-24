@@ -1,14 +1,22 @@
 // PlumeSplat Material Extension Shader
 // Extends StandardMaterial to add texture array splatting with triplanar mapping
+// Uses Bevy's PBR lighting system for proper multi-light support and shadows
 
 #import bevy_pbr::{
     mesh_functions,
-    forward_io::{Vertex, VertexOutput, FragmentOutput},
+    forward_io::{VertexOutput, FragmentOutput},
     view_transformations::position_world_to_clip,
-    pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_types::{PbrInput, pbr_input_new, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
 }
+
+#ifdef PREPASS_PIPELINE
+#import bevy_pbr::{
+    prepass_io::{VertexOutput as PrepassVertexOutput, FragmentOutput as PrepassFragmentOutput},
+    pbr_deferred_functions::deferred_output,
+}
+#endif
 
 // Extension bindings - using bindless/shader_defs compatible syntax
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var albedo_array: texture_2d_array<f32>;
@@ -37,10 +45,16 @@ struct PlumeSplatVertexOutput {
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    // Custom attributes for material splatting
+#ifdef VERTEX_TANGENTS
+    @location(4) world_tangent: vec4<f32>,
+#endif
+    // Custom attributes for material splatting (using high location numbers to avoid conflicts)
     @location(10) @interpolate(flat) material_indices: u32,
     // Weights unpacked to vec4<f32> for proper interpolation
     @location(11) material_weights: vec4<f32>,
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    @location(6) @interpolate(flat) instance_index: u32,
+#endif
 }
 
 // Unpack 4 u8 values from a u32
@@ -432,6 +446,9 @@ fn vertex(
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+#ifdef VERTEX_TANGENTS
+    @location(3) tangent: vec4<f32>,
+#endif
     @location(10) material_indices: u32,
     @location(11) material_weights: u32,
 ) -> PlumeSplatVertexOutput {
@@ -444,11 +461,20 @@ fn vertex(
     out.world_position = world_position;
     out.world_normal = mesh_functions::mesh_normal_local_to_world(normal, instance_index);
     out.uv = uv;
+    
+#ifdef VERTEX_TANGENTS
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, tangent, instance_index);
+#endif
+
     out.material_indices = material_indices;
     
     // Unpack weights to vec4<f32> for proper interpolation across the triangle
     let raw_weights = unpack_u8x4(material_weights);
     out.material_weights = vec4<f32>(raw_weights) / 255.0;
+
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    out.instance_index = instance_index;
+#endif
 
     return out;
 }
@@ -506,19 +532,9 @@ fn fragment(
     let final_albedo = albedo0 * weights.x + albedo1 * weights.y +
                        albedo2 * weights.z + albedo3 * weights.w;
     
-    // Sample and blend normal maps
-    let normal0 = sample_normal_triplanar(world_pos, geometry_normal, idx0, uv_scale, sharpness);
-    let normal1 = sample_normal_triplanar(world_pos, geometry_normal, idx1, uv_scale, sharpness);
-    let normal2 = sample_normal_triplanar(world_pos, geometry_normal, idx2, uv_scale, sharpness);
-    let normal3 = sample_normal_triplanar(world_pos, geometry_normal, idx3, uv_scale, sharpness);
-    
-    // Blend normals
-    var blended_normal = normal0 * weights.x + normal1 * weights.y +
-                         normal2 * weights.z + normal3 * weights.w;
-    blended_normal = normalize(blended_normal);
-    
-    // Combine sampled normal with geometry normal using RNM blending
-    let final_normal = blend_rnm(geometry_normal, blended_normal);
+    // For now, use geometry normal directly for stable lighting
+    // Normal mapping with triplanar requires careful handling that we'll improve later
+    let final_normal = geometry_normal;
     
     // Sample and blend PBR textures
     let pbr0 = sample_pbr_triplanar(world_pos, geometry_normal, idx0, uv_scale, sharpness);
@@ -527,71 +543,64 @@ fn fragment(
     let pbr3 = sample_pbr_triplanar(world_pos, geometry_normal, idx3, uv_scale, sharpness);
     
     // Blend PBR values
-    let final_metallic = pbr0.metallic * weights.x + pbr1.metallic * weights.y +
+    var final_metallic = pbr0.metallic * weights.x + pbr1.metallic * weights.y +
                          pbr2.metallic * weights.z + pbr3.metallic * weights.w;
-    let final_roughness = pbr0.roughness * weights.x + pbr1.roughness * weights.y +
+    var final_roughness = pbr0.roughness * weights.x + pbr1.roughness * weights.y +
                           pbr2.roughness * weights.z + pbr3.roughness * weights.w;
-    let final_ao = pbr0.ao * weights.x + pbr1.ao * weights.y +
+    var final_ao = pbr0.ao * weights.x + pbr1.ao * weights.y +
                    pbr2.ao * weights.z + pbr3.ao * weights.w;
     
-    // PBR Lighting calculation
-    // View direction - from fragment to camera (using actual camera position from view bindings)
-    let view_dir = normalize(view.world_position - world_pos);
+    // Use sensible defaults if PBR textures aren't available (values would be ~0)
+    // Default roughness of 0.5 for natural-looking surfaces
+    if final_roughness < 0.01 {
+        final_roughness = 0.5;
+    }
+    // Default AO of 1.0 (no occlusion) if not provided
+    if final_ao < 0.01 {
+        final_ao = 1.0;
+    }
+    // Metallic stays at 0 as default (most terrain is dielectric)
     
-    // Light direction and color
-    let light_dir = normalize(vec3<f32>(0.4, 0.8, 0.4));
-    let light_color = vec3<f32>(1.0, 0.98, 0.95); // Slightly warm sunlight
+    // Construct PbrInput for Bevy's lighting system
+    var pbr_input = pbr_input_new();
     
-    // Half vector for specular
-    let half_vec = normalize(light_dir + view_dir);
+    // Set material properties from our splatted textures
+    pbr_input.material.base_color = final_albedo;
+    pbr_input.material.metallic = final_metallic;
+    pbr_input.material.perceptual_roughness = max(final_roughness, 0.089); // Minimum roughness to avoid artifacts
+    pbr_input.material.reflectance = vec3<f32>(0.5); // Standard dielectric reflectance
     
-    // Fresnel (Schlick approximation)
-    let f0 = mix(vec3<f32>(0.04), final_albedo.rgb, final_metallic);
-    let cos_theta = max(dot(half_vec, view_dir), 0.0);
-    let fresnel = f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
+    // Set geometry data
+    pbr_input.frag_coord = in.position;
+    pbr_input.world_position = in.world_position;
+    pbr_input.world_normal = geometry_normal;
     
-    // Normal dot products
-    let n_dot_l = max(dot(final_normal, light_dir), 0.0);
-    let n_dot_v = max(dot(final_normal, view_dir), 0.0);
-    let n_dot_h = max(dot(final_normal, half_vec), 0.0);
+    // N is the normal used for lighting (normal-mapped)
+    pbr_input.N = final_normal;
     
-    // Roughness for specular
-    let alpha = final_roughness * final_roughness;
-    let alpha2 = alpha * alpha;
+    // V is the view direction (world space, pointing toward camera)
+    pbr_input.V = normalize(view.world_position - world_pos);
     
-    // GGX Distribution
-    let denom = n_dot_h * n_dot_h * (alpha2 - 1.0) + 1.0;
-    let distribution = alpha2 / (3.14159 * denom * denom + 0.0001);
+    // Occlusion - use full brightness if no AO texture
+    pbr_input.diffuse_occlusion = vec3<f32>(final_ao);
+    pbr_input.specular_occlusion = final_ao;
     
-    // Geometry (Schlick-GGX)
-    let k = (final_roughness + 1.0) * (final_roughness + 1.0) / 8.0;
-    let g1_l = n_dot_l / (n_dot_l * (1.0 - k) + k + 0.0001);
-    let g1_v = n_dot_v / (n_dot_v * (1.0 - k) + k + 0.0001);
-    let geometry = g1_l * g1_v;
+    // Check if camera is orthographic
+    pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     
-    // Cook-Torrance BRDF
-    let specular = (distribution * geometry * fresnel) / (4.0 * n_dot_l * n_dot_v + 0.0001);
-    
-    // Diffuse (Lambertian with energy conservation)
-    let kd = (1.0 - fresnel) * (1.0 - final_metallic);
-    let diffuse = kd * final_albedo.rgb / 3.14159;
-    
-    // Final lighting
-    let direct_light = (diffuse + specular) * light_color * n_dot_l;
-    
-    // Ambient with AO
-    let ambient = vec3<f32>(0.15, 0.18, 0.22) * final_albedo.rgb * final_ao;
-    
-    // Combine
-    var lit_color = ambient + direct_light;
-    
-    // Simple tone mapping (Reinhard)
-    lit_color = lit_color / (lit_color + vec3<f32>(1.0));
-    
-    // Gamma correction (approximate)
-    lit_color = pow(lit_color, vec3<f32>(1.0 / 2.2));
-    
+    // Apply Bevy's PBR lighting (supports all light types, shadows, etc.)
     var out: FragmentOutput;
-    out.color = vec4<f32>(lit_color, 1.0);
+    
+#ifdef PREPASS_PIPELINE
+    // Deferred rendering path
+    out = deferred_output(in, pbr_input);
+#else
+    // Forward rendering path
+    out.color = apply_pbr_lighting(pbr_input);
+    
+    // Apply post-processing (fog, tonemapping, etc.)
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+#endif
+    
     return out;
 }

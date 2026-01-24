@@ -711,7 +711,7 @@ mod tests {
     #[test]
     fn test_material_vertex_clone() {
         let v1 = MaterialVertex::blend2(1, 2, 0.7);
-        let v2 = v1.clone();
+        let v2 = v1;
         assert_eq!(v1, v2);
     }
 

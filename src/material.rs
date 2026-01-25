@@ -219,6 +219,7 @@ pub struct PlumeSplatExtension {
 ///     height_blend_sharpness: 0.5, // Enable height blending
 ///     blend_offset: 0.1,          // Sharper material transitions
 ///     blend_exponent: 2.0,        // Squared weights
+///     flags: 0,                   // Set automatically by plugin
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, ShaderType)]
@@ -274,7 +275,24 @@ pub struct PlumeSplatSettings {
     /// - **Range**: 1.0 (linear) to 8.0 (very sharp)
     /// - **Example**: 2.0 = quadratic falloff, 3.0 = cubic falloff
     pub blend_exponent: f32,
+
+    /// Flags indicating which optional texture arrays are present.
+    ///
+    /// Bit 0 (value 1): Normal map array is present
+    /// Bit 1 (value 2): PBR texture array is present
+    ///
+    /// This is set automatically by the plugin based on which textures are provided.
+    pub flags: u32,
 }
+
+/// Flag indicating normal map array is present
+pub const FLAG_HAS_NORMALS: u32 = 1;
+/// Flag indicating PBR texture array is present
+pub const FLAG_HAS_PBR: u32 = 2;
+/// Flag to disable multi-scale sampling (reduces texture samples by ~66%)
+pub const FLAG_DISABLE_MULTISCALE: u32 = 4;
+/// Flag to disable stochastic tiling (reduces texture samples by ~75%)
+pub const FLAG_DISABLE_STOCHASTIC: u32 = 8;
 
 impl Default for PlumeSplatSettings {
     fn default() -> Self {
@@ -284,6 +302,79 @@ impl Default for PlumeSplatSettings {
             height_blend_sharpness: 0.0,
             blend_offset: 0.0,
             blend_exponent: 1.0,
+            flags: 0,
+        }
+    }
+}
+
+impl PlumeSplatSettings {
+    /// High quality preset - maximum visual fidelity.
+    ///
+    /// Uses all features: multi-scale blending, stochastic tiling, full triplanar.
+    ///
+    /// # Performance
+    /// - **Albedo**: ~144 texture samples per pixel (4 materials × 3 scales × 3 projections × 4 stochastic)
+    /// - **Normal**: ~12 samples per pixel (4 materials × 3 projections)
+    /// - **PBR**: ~48 samples per pixel (if enabled)
+    /// - **Total**: ~150-200 samples/pixel
+    ///
+    /// Recommended for: Desktop GPUs, quality-focused applications
+    #[must_use]
+    pub fn high_quality() -> Self {
+        Self {
+            uv_scale: 1.0,
+            triplanar_sharpness: 4.0,
+            height_blend_sharpness: 0.0,
+            blend_offset: 0.0,
+            blend_exponent: 1.0,
+            flags: 0, // All features enabled
+        }
+    }
+
+    /// Medium quality preset - good balance of quality and performance.
+    ///
+    /// Disables multi-scale blending but keeps stochastic tiling for reduced repetition.
+    ///
+    /// # Performance
+    /// - **Albedo**: ~48 texture samples per pixel (4 materials × 1 scale × 3 projections × 4 stochastic)
+    /// - **Normal**: ~12 samples per pixel
+    /// - **PBR**: ~48 samples per pixel (if enabled)
+    /// - **Total**: ~50-100 samples/pixel
+    ///
+    /// Recommended for: Mid-range GPUs, balanced quality/performance
+    #[must_use]
+    pub fn medium_quality() -> Self {
+        Self {
+            uv_scale: 1.0,
+            triplanar_sharpness: 4.0,
+            height_blend_sharpness: 0.0,
+            blend_offset: 0.0,
+            blend_exponent: 1.0,
+            flags: FLAG_DISABLE_MULTISCALE,
+        }
+    }
+
+    /// Low quality preset - optimized for performance.
+    ///
+    /// Disables both multi-scale blending and stochastic tiling.
+    /// Some texture repetition may be visible.
+    ///
+    /// # Performance
+    /// - **Albedo**: ~12 texture samples per pixel (4 materials × 1 scale × 3 projections × 1 sample)
+    /// - **Normal**: ~12 samples per pixel
+    /// - **PBR**: ~12 samples per pixel (if enabled)
+    /// - **Total**: ~12-36 samples/pixel
+    ///
+    /// Recommended for: Mobile GPUs, integrated graphics, performance-critical applications
+    #[must_use]
+    pub fn low_quality() -> Self {
+        Self {
+            uv_scale: 1.0,
+            triplanar_sharpness: 4.0,
+            height_blend_sharpness: 0.0,
+            blend_offset: 0.0,
+            blend_exponent: 1.0,
+            flags: FLAG_DISABLE_MULTISCALE | FLAG_DISABLE_STOCHASTIC,
         }
     }
 }

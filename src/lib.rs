@@ -120,9 +120,13 @@ mod vertex_attributes;
 /// - [`MaterialLayer`] - Single material layer definition
 /// - [`SplatMaterialBuilder`] - Builder for creating materials
 /// - [`PendingSplatMaterial`] - Component for pending material processing
+/// - Quality flags: [`FLAG_DISABLE_MULTISCALE`], [`FLAG_DISABLE_STOCHASTIC`]
 pub mod prelude {
     pub use crate::builder::{MaterialLayer, PendingSplatMaterial, SplatMaterialBuilder};
-    pub use crate::material::{PlumeSplatExtension, PlumeSplatMaterial, PlumeSplatSettings};
+    pub use crate::material::{
+        PlumeSplatExtension, PlumeSplatMaterial, PlumeSplatSettings,
+        FLAG_DISABLE_MULTISCALE, FLAG_DISABLE_STOCHASTIC,
+    };
     pub use crate::plugin::PlumeSplatPlugin;
     pub use crate::vertex_attributes::{
         encode_material_data, MaterialVertex, ATTRIBUTE_MATERIAL_INDICES,

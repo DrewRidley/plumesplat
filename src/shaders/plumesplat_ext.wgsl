@@ -30,7 +30,14 @@ struct PlumeSplatSettings {
     height_blend_sharpness: f32,
     blend_offset: f32,
     blend_exponent: f32,
+    flags: u32,
 }
+
+// Flag constants - must match Rust definitions in material.rs
+const FLAG_HAS_NORMALS: u32 = 1u;
+const FLAG_HAS_PBR: u32 = 2u;
+const FLAG_DISABLE_MULTISCALE: u32 = 4u;
+const FLAG_DISABLE_STOCHASTIC: u32 = 8u;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> settings: PlumeSplatSettings;
 
 // Normal map array (optional - bound when available)
@@ -155,7 +162,7 @@ fn sample_triplanar_single_scale(
     // Compute smooth derivatives from world position (these are continuous across triangles)
     let dpdx_pos = dpdx(scaled_pos);
     let dpdy_pos = dpdy(scaled_pos);
-    
+
     // Derive UV gradients from world position gradients
     let ddx_x = dpdx_pos.yz;
     let ddy_x = dpdy_pos.yz;
@@ -164,16 +171,30 @@ fn sample_triplanar_single_scale(
     let ddx_z = dpdx_pos.xy;
     let ddy_z = dpdy_pos.xy;
 
-    // Sample with stochastic tiling to break up repetition patterns
-    let sample_x = sample_stochastic(albedo_array, albedo_array_sampler, uv_x, layer, ddx_x, ddy_x);
-    let sample_y = sample_stochastic(albedo_array, albedo_array_sampler, uv_y, layer, ddx_y, ddy_y);
-    let sample_z = sample_stochastic(albedo_array, albedo_array_sampler, uv_z, layer, ddx_z, ddy_z);
+    // Check if stochastic tiling is disabled for performance
+    let use_stochastic = (settings.flags & FLAG_DISABLE_STOCHASTIC) == 0u;
+
+    var sample_x: vec4<f32>;
+    var sample_y: vec4<f32>;
+    var sample_z: vec4<f32>;
+
+    if use_stochastic {
+        // High quality: stochastic tiling to break up repetition patterns
+        sample_x = sample_stochastic(albedo_array, albedo_array_sampler, uv_x, layer, ddx_x, ddy_x);
+        sample_y = sample_stochastic(albedo_array, albedo_array_sampler, uv_y, layer, ddx_y, ddy_y);
+        sample_z = sample_stochastic(albedo_array, albedo_array_sampler, uv_z, layer, ddx_z, ddy_z);
+    } else {
+        // Low quality: direct sampling (faster but may show repetition)
+        sample_x = textureSampleGrad(albedo_array, albedo_array_sampler, uv_x, layer, ddx_x, ddy_x);
+        sample_y = textureSampleGrad(albedo_array, albedo_array_sampler, uv_y, layer, ddx_y, ddy_y);
+        sample_z = textureSampleGrad(albedo_array, albedo_array_sampler, uv_z, layer, ddx_z, ddy_z);
+    }
 
     return sample_x * weights.x + sample_y * weights.y + sample_z * weights.z;
 }
 
-// Sample texture array using triplanar projection with multi-scale blending
-// Blends 3 different scales to break up visible repetition
+// Sample texture array using triplanar projection with optional multi-scale blending
+// When enabled, blends 3 different scales to break up visible repetition
 fn sample_triplanar(
     world_pos: vec3<f32>,
     world_normal: vec3<f32>,
@@ -181,23 +202,31 @@ fn sample_triplanar(
     uv_scale: f32,
     sharpness: f32
 ) -> vec4<f32> {
-    // Sample at 3 different scales
+    // Check if multi-scale is disabled for performance
+    let use_multiscale = (settings.flags & FLAG_DISABLE_MULTISCALE) == 0u;
+
+    if !use_multiscale {
+        // Single scale sampling - faster but may show more repetition
+        return sample_triplanar_single_scale(world_pos, world_normal, layer, uv_scale, sharpness);
+    }
+
+    // Multi-scale sampling: blend 3 different scales to break up visible repetition
     let scale1 = uv_scale;        // Base scale
     let scale2 = uv_scale * 0.37; // Medium scale (use prime-ish ratio to avoid alignment)
     let scale3 = uv_scale * 0.11; // Large scale for overall variation
-    
+
     let sample1 = sample_triplanar_single_scale(world_pos, world_normal, layer, scale1, sharpness);
     let sample2 = sample_triplanar_single_scale(world_pos, world_normal, layer, scale2, sharpness);
     let sample3 = sample_triplanar_single_scale(world_pos, world_normal, layer, scale3, sharpness);
-    
+
     // Blend scales together
     // Use overlay-style blending: detail from small scale, color variation from large scales
     let base_color = sample3 * 0.3 + sample2 * 0.35 + sample1 * 0.35;
-    
+
     // Add detail contrast from the fine scale
     let detail = sample1 - vec4<f32>(0.5);
     let final_color = base_color + detail * 0.3;
-    
+
     return clamp(final_color, vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
@@ -250,45 +279,50 @@ fn adjust_blend_weights(weights: vec4<f32>, offset: f32, exponent: f32) -> vec4<
     return vec4<f32>(1.0, 0.0, 0.0, 0.0);
 }
 
-// Sample normal map with stochastic tiling (similar to albedo sampling)
-fn sample_normal_stochastic(
-    uv: vec2<f32>,
-    layer: i32,
-    ddx_uv: vec2<f32>,
-    ddy_uv: vec2<f32>
-) -> vec3<f32> {
-    // Get integer tile coordinate
-    let tile = floor(uv);
-    let f = fract(uv);
-    
-    var normal = vec3<f32>(0.0);
-    var total_weight = 0.0;
-    
-    for (var j = 0; j < 2; j++) {
-        for (var i = 0; i < 2; i++) {
-            let offset = vec2<f32>(f32(i), f32(j));
-            let tile_pos = tile + offset;
-            let rand = hash2(tile_pos);
-            let offset_uv = uv + rand;
-            
-            let dist = f - offset + 0.5;
-            let weight = max(0.0, 1.0 - dot(dist, dist) * 2.0);
-            
-            if weight > 0.001 {
-                // Sample normal map and decode from [0,1] to [-1,1]
-                let sampled = textureSampleGrad(normal_array, normal_array_sampler, offset_uv, layer, ddx_uv, ddy_uv).rgb;
-                let decoded = sampled * 2.0 - 1.0;
-                normal += decoded * weight;
-                total_weight += weight;
-            }
-        }
+// Decode a normal map sample from [0,1] to [-1,1] tangent space
+fn decode_normal_map(sampled: vec3<f32>) -> vec3<f32> {
+    // Decode from [0,1] to [-1,1]
+    var decoded = sampled * 2.0 - 1.0;
+
+    // Ensure Z component is positive (pointing outward) and normalize
+    // Normal maps should have Z > 0, but handle edge cases
+    decoded.z = max(decoded.z, 0.001);
+
+    let len = length(decoded);
+    if len > 0.001 {
+        return decoded / len;
     }
-    
-    return normalize(normal / max(total_weight, 0.001));
+    return vec3<f32>(0.0, 0.0, 1.0);
 }
 
-// Sample normal map at single scale with triplanar projection
-fn sample_normal_triplanar_single_scale(
+// Apply tangent-space normal perturbation to geometry normal using UDN blend
+// This properly handles the normal map as a surface perturbation
+fn apply_normal_perturbation(
+    geometry_n: vec3<f32>,
+    tangent_n: vec3<f32>,
+    tangent_dir: vec3<f32>,
+    bitangent_dir: vec3<f32>
+) -> vec3<f32> {
+    // Extract the XY perturbation from tangent-space normal
+    // tangent_n.xy represents deviation from flat, tangent_n.z is the "up" component
+    let dx = tangent_n.x;  // Perturbation along tangent
+    let dy = tangent_n.y;  // Perturbation along bitangent
+
+    // Apply perturbation to geometry normal
+    // Scale the perturbation by a strength factor for controllable effect
+    let strength = 1.0;
+    var perturbed = geometry_n + (tangent_dir * dx + bitangent_dir * dy) * strength;
+
+    // Normalize the result
+    let len = length(perturbed);
+    if len > 0.001 {
+        return perturbed / len;
+    }
+    return geometry_n;
+}
+
+// Sample normal map with proper triplanar projection
+fn sample_normal_triplanar(
     world_pos: vec3<f32>,
     world_normal: vec3<f32>,
     layer: i32,
@@ -298,48 +332,61 @@ fn sample_normal_triplanar_single_scale(
     let weights = triplanar_weights(world_normal, sharpness);
     let scaled_pos = world_pos * uv_scale;
 
-    let uv_x = scaled_pos.yz;
-    let uv_y = scaled_pos.xz;
-    let uv_z = scaled_pos.xy;
+    // UVs for each projection
+    let uv_x = scaled_pos.zy;  // X-facing: sample YZ plane, but flip for correct orientation
+    let uv_y = scaled_pos.xz;  // Y-facing: sample XZ plane
+    let uv_z = scaled_pos.xy;  // Z-facing: sample XY plane
 
-    let dpdx_pos = dpdx(scaled_pos);
-    let dpdy_pos = dpdy(scaled_pos);
-    
-    let ddx_x = dpdx_pos.yz;
-    let ddy_x = dpdy_pos.yz;
-    let ddx_y = dpdx_pos.xz;
-    let ddy_y = dpdy_pos.xz;
-    let ddx_z = dpdx_pos.xy;
-    let ddy_z = dpdy_pos.xy;
+    // Sample and decode normal maps for each projection
+    let tn_x_raw = textureSample(normal_array, normal_array_sampler, uv_x, layer).rgb;
+    let tn_y_raw = textureSample(normal_array, normal_array_sampler, uv_y, layer).rgb;
+    let tn_z_raw = textureSample(normal_array, normal_array_sampler, uv_z, layer).rgb;
 
-    // Sample normals for each projection
-    let normal_x = sample_normal_stochastic(uv_x, layer, ddx_x, ddy_x);
-    let normal_y = sample_normal_stochastic(uv_y, layer, ddx_y, ddy_y);
-    let normal_z = sample_normal_stochastic(uv_z, layer, ddx_z, ddy_z);
+    let tn_x = decode_normal_map(tn_x_raw);
+    let tn_y = decode_normal_map(tn_y_raw);
+    let tn_z = decode_normal_map(tn_z_raw);
 
-    // Swizzle normals to world space orientation for each projection
-    // X projection (YZ plane): normal is in YZ tangent space
-    let world_normal_x = vec3<f32>(normal_x.z, normal_x.x, normal_x.y);
-    // Y projection (XZ plane): normal is in XZ tangent space  
-    let world_normal_y = vec3<f32>(normal_y.x, normal_y.z, normal_y.y);
-    // Z projection (XY plane): normal is in XY tangent space
-    let world_normal_z = vec3<f32>(normal_z.x, normal_z.y, normal_z.z);
+    // For each projection, define tangent frame and apply perturbation
+    // The key insight: we use the perturbation (XY of tangent-space normal)
+    // and apply it relative to the geometry normal
 
-    // Blend normals based on triplanar weights
-    let blended = world_normal_x * weights.x + world_normal_y * weights.y + world_normal_z * weights.z;
-    return normalize(blended);
-}
+    // X projection (YZ plane): tangent=Y, bitangent=Z
+    // Sign handling for correct orientation based on normal direction
+    let sign_x = sign(world_normal.x + 0.0001);
+    let perturbed_x = apply_normal_perturbation(
+        world_normal,
+        tn_x,
+        vec3<f32>(0.0, sign_x, 0.0),   // tangent along Y
+        vec3<f32>(0.0, 0.0, 1.0)        // bitangent along Z
+    );
 
-// Sample normal map with triplanar projection (single scale for normals - multi-scale causes artifacts)
-fn sample_normal_triplanar(
-    world_pos: vec3<f32>,
-    world_normal: vec3<f32>,
-    layer: i32,
-    uv_scale: f32,
-    sharpness: f32
-) -> vec3<f32> {
-    // Use single scale for normals to avoid blending artifacts
-    return sample_normal_triplanar_single_scale(world_pos, world_normal, layer, uv_scale, sharpness);
+    // Y projection (XZ plane): tangent=X, bitangent=Z
+    let sign_y = sign(world_normal.y + 0.0001);
+    let perturbed_y = apply_normal_perturbation(
+        world_normal,
+        tn_y,
+        vec3<f32>(1.0, 0.0, 0.0),       // tangent along X
+        vec3<f32>(0.0, 0.0, sign_y)     // bitangent along Z
+    );
+
+    // Z projection (XY plane): tangent=X, bitangent=Y
+    let sign_z = sign(world_normal.z + 0.0001);
+    let perturbed_z = apply_normal_perturbation(
+        world_normal,
+        tn_z,
+        vec3<f32>(sign_z, 0.0, 0.0),   // tangent along X
+        vec3<f32>(0.0, 1.0, 0.0)        // bitangent along Y
+    );
+
+    // Blend the three projections based on triplanar weights
+    var blended = perturbed_x * weights.x + perturbed_y * weights.y + perturbed_z * weights.z;
+
+    // Final normalization
+    let len = length(blended);
+    if len > 0.001 {
+        return blended / len;
+    }
+    return world_normal;
 }
 
 // Reoriented Normal Mapping (RNM) blend - better than linear blending for normals
@@ -357,39 +404,14 @@ struct PbrData {
     height: f32,
 }
 
-// Sample PBR texture with stochastic tiling
-fn sample_pbr_stochastic(
+// Sample PBR texture directly (no stochastic tiling for PBR data)
+fn sample_pbr_direct(
     uv: vec2<f32>,
     layer: i32,
     ddx_uv: vec2<f32>,
     ddy_uv: vec2<f32>
 ) -> PbrData {
-    let tile = floor(uv);
-    let f = fract(uv);
-    
-    var pbr = vec4<f32>(0.0);
-    var total_weight = 0.0;
-    
-    for (var j = 0; j < 2; j++) {
-        for (var i = 0; i < 2; i++) {
-            let offset = vec2<f32>(f32(i), f32(j));
-            let tile_pos = tile + offset;
-            let rand = hash2(tile_pos);
-            let offset_uv = uv + rand;
-            
-            let dist = f - offset + 0.5;
-            let weight = max(0.0, 1.0 - dot(dist, dist) * 2.0);
-            
-            if weight > 0.001 {
-                let sampled = textureSampleGrad(pbr_array, pbr_array_sampler, offset_uv, layer, ddx_uv, ddy_uv);
-                pbr += sampled * weight;
-                total_weight += weight;
-            }
-        }
-    }
-    
-    pbr = pbr / max(total_weight, 0.001);
-    
+    let pbr = textureSampleGrad(pbr_array, pbr_array_sampler, uv, layer, ddx_uv, ddy_uv);
     return PbrData(pbr.r, pbr.g, pbr.b, pbr.a);
 }
 
@@ -418,9 +440,9 @@ fn sample_pbr_triplanar_single_scale(
     let ddx_z = dpdx_pos.xy;
     let ddy_z = dpdy_pos.xy;
 
-    let pbr_x = sample_pbr_stochastic(uv_x, layer, ddx_x, ddy_x);
-    let pbr_y = sample_pbr_stochastic(uv_y, layer, ddx_y, ddy_y);
-    let pbr_z = sample_pbr_stochastic(uv_z, layer, ddx_z, ddy_z);
+    let pbr_x = sample_pbr_direct(uv_x, layer, ddx_x, ddy_x);
+    let pbr_y = sample_pbr_direct(uv_y, layer, ddx_y, ddy_y);
+    let pbr_z = sample_pbr_direct(uv_z, layer, ddx_z, ddy_z);
 
     // Blend PBR values based on triplanar weights
     return PbrData(
@@ -447,7 +469,9 @@ fn vertex(
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+#ifdef VERTEX_UVS
     @location(2) uv: vec2<f32>,
+#endif
 #ifdef VERTEX_TANGENTS
     @location(3) tangent: vec4<f32>,
 #endif
@@ -462,8 +486,14 @@ fn vertex(
     out.position = position_world_to_clip(world_position.xyz);
     out.world_position = world_position;
     out.world_normal = mesh_functions::mesh_normal_local_to_world(normal, instance_index);
+
+    // UV is optional - triplanar mapping uses world position instead
+#ifdef VERTEX_UVS
     out.uv = uv;
-    
+#else
+    out.uv = vec2<f32>(0.0);
+#endif
+
 #ifdef VERTEX_TANGENTS
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, tangent, instance_index);
 #endif
@@ -533,10 +563,37 @@ fn fragment(
     // Blend final albedo
     let final_albedo = albedo0 * weights.x + albedo1 * weights.y +
                        albedo2 * weights.z + albedo3 * weights.w;
-    
-    // For now, use geometry normal directly for stable lighting
-    // Normal mapping with triplanar requires careful handling that we'll improve later
-    let final_normal = geometry_normal;
+
+    // Normal mapping - sample normals OUTSIDE of control flow to avoid GPU issues
+    // textureSample must be called uniformly, so we always sample even if flag is false
+    var final_normal = geometry_normal;
+    let has_normal_maps = (settings.flags & FLAG_HAS_NORMALS) != 0u;
+
+    // Always sample to avoid non-uniform control flow issues with textureSample
+    let normal0 = sample_normal_triplanar(world_pos, geometry_normal, idx0, uv_scale, sharpness);
+    let normal1 = sample_normal_triplanar(world_pos, geometry_normal, idx1, uv_scale, sharpness);
+    let normal2 = sample_normal_triplanar(world_pos, geometry_normal, idx2, uv_scale, sharpness);
+    let normal3 = sample_normal_triplanar(world_pos, geometry_normal, idx3, uv_scale, sharpness);
+
+    if has_normal_maps {
+        // Blend world-space normals based on material weights
+        var blended_normal = normal0 * weights.x + normal1 * weights.y +
+                             normal2 * weights.z + normal3 * weights.w;
+
+        // Safety: ensure the normal has non-zero length before normalizing
+        let normal_length = length(blended_normal);
+        if normal_length > 0.0001 {
+            final_normal = blended_normal / normal_length;
+        }
+    }
+
+    // Safety: ensure final normal is valid (should always be, but just in case)
+    let final_normal_length = length(final_normal);
+    if final_normal_length < 0.0001 {
+        final_normal = vec3<f32>(0.0, 1.0, 0.0); // Fallback to up
+    } else {
+        final_normal = final_normal / final_normal_length;
+    }
     
     // PBR values - use textures if available, otherwise sensible terrain defaults
 #ifdef PLUMESPLATEXTENSION_PBR_ARRAY_TEXTURE
@@ -594,17 +651,28 @@ fn fragment(
     
     // Apply Bevy's PBR lighting (supports all light types, shadows, etc.)
     var out: FragmentOutput;
-    
+
 #ifdef PREPASS_PIPELINE
     // Deferred rendering path
     out = deferred_output(in, pbr_input);
 #else
     // Forward rendering path
     out.color = apply_pbr_lighting(pbr_input);
-    
+
     // Apply post-processing (fog, tonemapping, etc.)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+
+    // DEBUG: Uncomment to visualize raw normal map texture
+    // let debug_uv = world_pos.xz * settings.uv_scale;
+    // let raw_normal = textureSampleLevel(normal_array, normal_array_sampler, debug_uv, idx0, 0.0).rgb;
+    // out.color = vec4<f32>(raw_normal, 1.0);
+    // DEBUG: Check if normal maps are being used (red = yes, blue = no)
+    // if has_normal_maps {
+    //     out.color = vec4<f32>(1.0, 0.0, 0.0, 1.0); // RED = normal maps active
+    // } else {
+    //     out.color = vec4<f32>(0.0, 0.0, 1.0, 1.0); // BLUE = no normal maps
+    // }
 #endif
-    
+
     return out;
 }

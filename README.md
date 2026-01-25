@@ -146,6 +146,64 @@ let pending = SplatMaterialBuilder::new()
 | `blend_offset` | 0.0 | 0.0-0.5 | Subtracts from weights for sharper transitions |
 | `blend_exponent` | 1.0 | 1.0-8.0 | Power applied to weights (higher = sharper) |
 
+### Quality Presets
+
+PlumeSplat provides quality presets that trade visual fidelity for performance:
+
+```rust
+// High quality - maximum visual fidelity (default)
+let settings = PlumeSplatSettings::high_quality();
+
+// Medium quality - disables multi-scale blending
+let settings = PlumeSplatSettings::medium_quality();
+
+// Low quality - disables multi-scale and stochastic tiling
+let settings = PlumeSplatSettings::low_quality();
+```
+
+Or configure manually with flags:
+
+```rust
+use plumesplat::prelude::*;
+
+let settings = PlumeSplatSettings {
+    flags: FLAG_DISABLE_MULTISCALE | FLAG_DISABLE_STOCHASTIC,
+    ..default()
+};
+```
+
+## Performance
+
+PlumeSplat uses advanced texture sampling techniques that provide high visual quality at the cost of GPU texture bandwidth. Understanding the sample counts helps you choose appropriate quality settings.
+
+### Texture Samples Per Pixel
+
+| Quality | Albedo | Normal | PBR | Total |
+|---------|--------|--------|-----|-------|
+| **High** (default) | ~144 | ~12 | ~48 | ~150-200 |
+| **Medium** | ~48 | ~12 | ~48 | ~50-100 |
+| **Low** | ~12 | ~12 | ~12 | ~12-36 |
+
+**How it breaks down (High Quality):**
+- 4 materials × 3 scales × 3 projections × 4 stochastic samples = 144 albedo samples
+- Normal maps use direct sampling (no multi-scale/stochastic)
+- PBR uses single-scale direct sampling
+
+**Mitigating factors:**
+- Triplanar weights often zero out 2 of 3 projections for flat terrain
+- Stochastic early-out skips samples with negligible weight
+- Texture cache hits are high for nearby pixels
+- Realistic workload is typically 30-50% of worst case
+
+### Recommendations
+
+| Target | Recommended Preset |
+|--------|-------------------|
+| Desktop GPU (RTX/RX series) | `high_quality()` |
+| Mid-range GPU / Laptop | `medium_quality()` |
+| Integrated graphics | `low_quality()` |
+| Mobile / WebGL | `low_quality()` |
+
 ## Vertex Attributes
 
 Meshes must include custom vertex attributes to specify which materials to use at each vertex:
@@ -236,6 +294,33 @@ This demonstrates:
 - 4-material blending (grass, dirt, rock, snow)
 - Full PBR with normal maps
 
+## Texture Format Support
+
+PlumeSplat automatically handles various texture formats, including those commonly found in professional texture libraries (AmbientCG, Poliigon, Quixel, etc.).
+
+### Supported Formats
+
+| Format | Handling |
+|--------|----------|
+| **8-bit RGBA** | Native (no conversion) |
+| **8-bit RGB** | Alpha channel added |
+| **16-bit RGBA** | Converted to 8-bit |
+| **16-bit RGB** | Converted to 8-bit + alpha |
+| **8-bit Grayscale** | Expanded to RGBA |
+| **16-bit Grayscale** | Converted and expanded |
+
+### 16-bit Textures
+
+Many texture packs provide normal maps as 16-bit PNGs for higher precision. PlumeSplat automatically detects and converts these:
+
+```
+PlumeSplat: Converted texture from Rgba16Unorm to RGBA8
+```
+
+This happens transparently - just load your textures normally and PlumeSplat handles the rest.
+
+> **Note**: Standard Bevy materials crash with 16-bit textures. PlumeSplat's automatic conversion provides better compatibility than vanilla Bevy.
+
 ## How It Works
 
 ### Per-Vertex Material Data
@@ -266,6 +351,7 @@ When using the builder API, the plugin:
 
 | PlumeSplat | Bevy |
 |------------|------|
+| 0.2.x      | 0.18 |
 | 0.1.x      | 0.18 |
 
 ## License

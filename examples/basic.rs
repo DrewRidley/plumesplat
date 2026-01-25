@@ -4,6 +4,7 @@
 //! blended based on height and slope using the builder API.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageLoaderSettings;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
@@ -70,14 +71,27 @@ fn setup(
 
     // Define individual material layers using the builder API
     // Each layer loads its own textures from the raw folder
+    // TEMP: Disable normal maps to test base rendering
+    #[allow(unused)]
+    let linear_settings = |s: &mut ImageLoaderSettings| s.is_srgb = false;
+
     let grass = MaterialLayer::new(asset_server.load("textures/raw/Grass004_1K-PNG_Color.png"))
-        .with_normal(asset_server.load("textures/raw/Grass004_1K-PNG_NormalGL.png"));
+        .with_normal(asset_server.load_with_settings(
+            "textures/raw/Grass004_1K-PNG_NormalGL.png",
+            linear_settings,
+        ));
 
     let dirt = MaterialLayer::new(asset_server.load("textures/raw/Ground054_1K-PNG_Color.png"))
-        .with_normal(asset_server.load("textures/raw/Ground054_1K-PNG_NormalGL.png"));
+        .with_normal(asset_server.load_with_settings(
+            "textures/raw/Ground054_1K-PNG_NormalGL.png",
+            linear_settings,
+        ));
 
     let rock = MaterialLayer::new(asset_server.load("textures/raw/Rock051_1K-PNG_Color.png"))
-        .with_normal(asset_server.load("textures/raw/Rock051_1K-PNG_NormalGL.png"));
+        .with_normal(asset_server.load_with_settings(
+            "textures/raw/Rock051_1K-PNG_NormalGL.png",
+            linear_settings,
+        ));
 
     // Snow only has a diffuse texture available
     let snow = MaterialLayer::new(asset_server.load("textures/raw/snow_diff.png"));
@@ -106,27 +120,6 @@ fn setup(
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
 
-    // Spawn a floating cube that straddles both surfaces to cast shadow on both
-    commands.spawn((
-        Mesh3d(meshes.add(Cuboid::new(3.0, 1.0, 3.0))),
-        MeshMaterial3d(asset_server.add(StandardMaterial {
-            base_color: Color::srgb(0.8, 0.2, 0.2),
-            ..default()
-        })),
-        Transform::from_xyz(4.0, 4.0, 0.0), // Positioned between terrain and plane
-        ShadowCaster,
-    ));
-
-    // Gray plane flush with terrain for direct shadow comparison
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(6.0)))),
-        MeshMaterial3d(asset_server.add(StandardMaterial {
-            base_color: Color::srgb(0.7, 0.7, 0.7),
-            ..default()
-        })),
-        Transform::from_xyz(8.0, 0.0, 0.0), // Same height as terrain base
-    ));
-
     // Ambient light for base illumination (low so shadows are visible)
     commands.spawn(AmbientLight {
         color: Color::WHITE,
@@ -134,20 +127,20 @@ fn setup(
         ..default()
     });
 
-    // Directional light - shadows cast diagonally across both surfaces
+    // Directional light - lower angle to test normal mapping
     commands.spawn((
         DirectionalLight {
             illuminance: 15000.0,
             shadows_enabled: true,
             ..default()
         },
-        Transform::from_xyz(-10.0, 20.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(-15.0, 6.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     // Camera with orbiting controller
     commands.spawn((
         Camera3d::default(),
-        Transform::from_xyz(15.0, 12.0, 15.0).looking_at(Vec3::new(4.0, 0.0, 0.0), Vec3::Y),
+        Transform::from_xyz(15.0, 12.0, 15.0).looking_at(Vec3::ZERO, Vec3::Y),
         CameraController { angle: 0.0 },
         Msaa::Sample4,
     ));
@@ -163,8 +156,6 @@ struct CameraController {
     angle: f32,
 }
 
-#[derive(Component)]
-struct ShadowCaster;
 
 fn rotate_camera(
     time: Res<Time>,

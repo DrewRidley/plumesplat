@@ -9,6 +9,8 @@
     pbr_types::{PbrInput, pbr_input_new, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
+    mesh_bindings::mesh,
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
 }
 
 #ifdef PREPASS_PIPELINE
@@ -563,28 +565,32 @@ fn fragment(
     
     // Construct PbrInput for Bevy's lighting system
     var pbr_input = pbr_input_new();
-    
+
+    // Set mesh flags for shadow receiving - CRITICAL for shadows to work
+    // PlumeSplat terrain materials should always receive shadows
+    pbr_input.flags = MESH_FLAGS_SHADOW_RECEIVER_BIT;
+
     // Set material properties from our splatted textures
     pbr_input.material.base_color = final_albedo;
     pbr_input.material.metallic = final_metallic;
     pbr_input.material.perceptual_roughness = max(final_roughness, 0.089); // Minimum roughness to avoid artifacts
     pbr_input.material.reflectance = vec3<f32>(0.5); // Standard dielectric reflectance
-    
+
     // Set geometry data
     pbr_input.frag_coord = in.position;
     pbr_input.world_position = in.world_position;
     pbr_input.world_normal = geometry_normal;
-    
+
     // N is the normal used for lighting (normal-mapped)
     pbr_input.N = final_normal;
-    
+
     // V is the view direction (world space, pointing toward camera)
     pbr_input.V = normalize(view.world_position - world_pos);
-    
+
     // Occlusion - use full brightness if no AO texture
     pbr_input.diffuse_occlusion = vec3<f32>(final_ao);
     pbr_input.specular_occlusion = final_ao;
-    
+
     // Check if camera is orthographic
     pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     

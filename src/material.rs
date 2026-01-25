@@ -443,6 +443,13 @@ impl MaterialExtension for PlumeSplatExtension {
         "embedded://plumesplat/shaders/plumesplat_ext.wgsl".into()
     }
 
+    // Disable prepass - ExtendedMaterial doesn't properly delegate prepass shader methods,
+    // causing vertex layout mismatches. The terrain will RECEIVE shadows but not CAST them.
+    // This is a Bevy ExtendedMaterial limitation. Shadow receiving works via pbr_input.flags.
+    fn enable_prepass() -> bool {
+        false
+    }
+
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,

@@ -106,28 +106,50 @@ fn setup(
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
 
-    // Directional light (sun) - positioned similar to original lighting
-    // Original shader used light direction (0.4, 0.8, 0.4) normalized
+    // Spawn a floating cube that straddles both surfaces to cast shadow on both
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::new(3.0, 1.0, 3.0))),
+        MeshMaterial3d(asset_server.add(StandardMaterial {
+            base_color: Color::srgb(0.8, 0.2, 0.2),
+            ..default()
+        })),
+        Transform::from_xyz(4.0, 4.0, 0.0), // Positioned between terrain and plane
+        ShadowCaster,
+    ));
+
+    // Gray plane flush with terrain for direct shadow comparison
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(6.0)))),
+        MeshMaterial3d(asset_server.add(StandardMaterial {
+            base_color: Color::srgb(0.7, 0.7, 0.7),
+            ..default()
+        })),
+        Transform::from_xyz(8.0, 0.0, 0.0), // Same height as terrain base
+    ));
+
+    // Ambient light for base illumination (low so shadows are visible)
+    commands.spawn(AmbientLight {
+        color: Color::WHITE,
+        brightness: 50.0,
+        ..default()
+    });
+
+    // Directional light - shadows cast diagonally across both surfaces
     commands.spawn((
         DirectionalLight {
             illuminance: 15000.0,
             shadows_enabled: true,
             ..default()
         },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.7, 0.8, 0.0)),
+        Transform::from_xyz(-10.0, 20.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    // Camera with orbiting controller and ambient light
+    // Camera with orbiting controller
     commands.spawn((
         Camera3d::default(),
-        Transform::from_xyz(12.0, 8.0, 12.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(15.0, 12.0, 15.0).looking_at(Vec3::new(4.0, 0.0, 0.0), Vec3::Y),
         CameraController { angle: 0.0 },
         Msaa::Sample4,
-        AmbientLight {
-            color: Color::WHITE,
-            brightness: 300.0,
-            ..default()
-        },
     ));
 
     info!("PlumeSplat basic example running!");
@@ -141,16 +163,23 @@ struct CameraController {
     angle: f32,
 }
 
-fn rotate_camera(time: Res<Time>, mut query: Query<(&mut Transform, &mut CameraController)>) {
-    for (mut transform, mut controller) in query.iter_mut() {
+#[derive(Component)]
+struct ShadowCaster;
+
+fn rotate_camera(
+    time: Res<Time>,
+    mut camera_query: Query<(&mut Transform, &mut CameraController)>,
+) {
+    for (mut transform, mut controller) in camera_query.iter_mut() {
         controller.angle += time.delta_secs() * 0.15;
         let radius = 18.0;
         let height = 10.0;
-        transform.translation = Vec3::new(
+        let new_pos = Vec3::new(
             controller.angle.cos() * radius,
             height,
             controller.angle.sin() * radius,
         );
+        transform.translation = new_pos;
         transform.look_at(Vec3::ZERO, Vec3::Y);
     }
 }

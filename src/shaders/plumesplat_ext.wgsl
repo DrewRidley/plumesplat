@@ -538,30 +538,28 @@ fn fragment(
     // Normal mapping with triplanar requires careful handling that we'll improve later
     let final_normal = geometry_normal;
     
-    // Sample and blend PBR textures
+    // PBR values - use textures if available, otherwise sensible terrain defaults
+#ifdef PLUMESPLATEXTENSION_PBR_ARRAY_TEXTURE
     let pbr0 = sample_pbr_triplanar(world_pos, geometry_normal, idx0, uv_scale, sharpness);
     let pbr1 = sample_pbr_triplanar(world_pos, geometry_normal, idx1, uv_scale, sharpness);
     let pbr2 = sample_pbr_triplanar(world_pos, geometry_normal, idx2, uv_scale, sharpness);
     let pbr3 = sample_pbr_triplanar(world_pos, geometry_normal, idx3, uv_scale, sharpness);
-    
-    // Blend PBR values
+
     var final_metallic = pbr0.metallic * weights.x + pbr1.metallic * weights.y +
                          pbr2.metallic * weights.z + pbr3.metallic * weights.w;
     var final_roughness = pbr0.roughness * weights.x + pbr1.roughness * weights.y +
                           pbr2.roughness * weights.z + pbr3.roughness * weights.w;
     var final_ao = pbr0.ao * weights.x + pbr1.ao * weights.y +
                    pbr2.ao * weights.z + pbr3.ao * weights.w;
-    
-    // Use sensible defaults if PBR textures aren't available (values would be ~0)
-    // Default roughness of 0.5 for natural-looking surfaces
-    if final_roughness < 0.01 {
-        final_roughness = 0.5;
-    }
-    // Default AO of 1.0 (no occlusion) if not provided
-    if final_ao < 0.01 {
-        final_ao = 1.0;
-    }
-    // Metallic stays at 0 as default (most terrain is dielectric)
+
+    // Clamp roughness to sensible range
+    final_roughness = max(final_roughness, 0.089);
+#else
+    // No PBR textures - use matte terrain defaults
+    var final_metallic = 0.0;       // Terrain is dielectric (non-metallic)
+    var final_roughness = 0.9;      // Very rough/matte for natural surfaces
+    var final_ao = 1.0;             // No ambient occlusion
+#endif
     
     // Construct PbrInput for Bevy's lighting system
     var pbr_input = pbr_input_new();
